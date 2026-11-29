@@ -13,7 +13,6 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-20",
   "compatibility_flags": ["nodejs_compat"],
-  "account_id": "a39fdcba95ed984e82b2699ff60f6ff5",
   "workers_dev": true,
   "observability": {
     "enabled": true
