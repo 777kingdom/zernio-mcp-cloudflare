@@ -437,7 +437,7 @@ async function handleToolsCall(
   }
 
   if (rawName === "portal_batch_call") {
-    return handleBatchCall(id, rawArgs, request, servers);
+    return handleBatchCall(id, rawArgs, request, servers, params._meta);
   }
 
   // If the client used Zernio's lazy `call_tool` to invoke a portal meta-tool or a secondary server tool:
@@ -450,7 +450,7 @@ async function handleToolsCall(
 
     if (innerName === "portal_list_servers" || innerName === "portal_batch_call") {
       return handleToolsCall(
-        { ...rpc, params: { name: innerName, arguments: innerArgs } },
+        { ...rpc, params: { ...params, name: innerName, arguments: innerArgs } },
         id,
         request,
         servers
@@ -511,7 +511,8 @@ async function handleBatchCall(
   id: JsonRpcId,
   args: Record<string, unknown>,
   request: Request,
-  servers: UpstreamServerConfig[]
+  servers: UpstreamServerConfig[],
+  meta?: unknown
 ): Promise<Response> {
   const mode = args.mode === "sequential" ? "sequential" : "parallel";
   const stopOnError = Boolean(args.stopOnError);
@@ -588,6 +589,7 @@ async function handleBatchCall(
       id: `batch_${index + 1}`,
       method: "tools/call",
       params: {
+        ...(meta !== undefined ? { _meta: meta } : {}),
         name: upstreamToolName,
         arguments: resolvedArgs,
       },
@@ -830,7 +832,11 @@ async function authorize(request: Request, env: Env): Promise<AuthResult> {
   };
 }
 
-function buildUpstreamHeaders(server: UpstreamServerConfig, request: Request): Headers {
+function buildUpstreamHeaders(
+  server: UpstreamServerConfig,
+  request: Request,
+  rpc?: Record<string, unknown>
+): Headers {
   const headers = new Headers({
     "Content-Type": "application/json",
     Accept: "application/json, text/event-stream",
@@ -847,6 +853,18 @@ function buildUpstreamHeaders(server: UpstreamServerConfig, request: Request): H
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }
+  // Mcp-Method / Mcp-Name must mirror the body actually sent upstream: prefixed
+  // tools (`conta2__x`), `call_tool` routing and batch steps all rewrite it.
+  if (rpc) {
+    const method = typeof rpc.method === "string" ? rpc.method : "";
+    const params = (rpc.params as Record<string, unknown> | undefined) ?? {};
+    if (headers.has("Mcp-Method") && method) headers.set("Mcp-Method", method);
+    if (headers.has("Mcp-Name")) {
+      if (typeof params.name === "string" && params.name) headers.set("Mcp-Name", params.name);
+      else if (typeof params.uri === "string" && params.uri) headers.set("Mcp-Name", params.uri);
+      else headers.delete("Mcp-Name");
+    }
+  }
   return headers;
 }
 
@@ -857,7 +875,7 @@ async function forwardToServer(
   server: UpstreamServerConfig
 ): Promise<Response> {
   const id = (rpc.id as JsonRpcId | undefined) ?? null;
-  const headers = buildUpstreamHeaders(server, request);
+  const headers = buildUpstreamHeaders(server, request, rpc);
 
   // The timeout bounds the wait for response headers only; once upstream starts
   // answering, the timer is cleared so long SSE tool-call streams are not cut.
@@ -913,7 +931,7 @@ async function fetchServerJsonRpc(
   request: Request
 ): Promise<ParsedUpstreamResult> {
   const id = (rpc.id as JsonRpcId | undefined) ?? null;
-  const headers = buildUpstreamHeaders(server, request);
+  const headers = buildUpstreamHeaders(server, request, rpc);
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
